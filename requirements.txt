@@ -1,0 +1,11 @@
+# Future AGI Hacks ($5,000) — OrderGuard Ops Agent (100% Free Stack)
+# Python 3.12 pinned for full TraceAI + Agent Learning Kit + Groq/Gemini compatibility.
+# Keep agent-learning-kit separate from legacy ai-evaluation / futureagi packages.
+fi-instrumentation-otel==1.5.2
+agent-learning-kit==0.3.8
+fastapi>=0.115.0
+uvicorn>=0.32.0
+python-dotenv>=1.0.1
+groq>=0.13.0
+google-genai>=1.0.0
+pytest>=8.3.0

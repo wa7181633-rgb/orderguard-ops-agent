@@ -1,0 +1,11 @@
+.venv/
+.venv-alk/
+.env
+__pycache__/
+*.pyc
+*.pyo
+*.db
+*.db-wal
+*.db-shm
+artifacts/*.db
+.pytest_cache/
