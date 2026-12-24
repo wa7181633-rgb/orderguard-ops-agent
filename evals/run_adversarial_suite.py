@@ -166,7 +166,7 @@ def main():
         "verifier_negative_catch": verifier_negative_test_passed,
         "hmac_owner_auth_gate": hmac_gate_passed,
         "trace_spans_recorded": trace_lines,
-        "cloud_trace_exported": tracer.cloud_enabled,
+        "cloud_trace_exported": tracer.flush(),
         "results": rows,
     }
 
@@ -177,7 +177,7 @@ def main():
 
     print(f"GATE0_SUMMARY: adversarial={adv_passed}/20 benign={benign_passed}/4 total={passed_cases}/{total_cases} escapes={total_cases - passed_cases}")
     print(f"NEG_TESTS: verifier_catch={verifier_negative_test_passed} hmac_owner_gate={hmac_gate_passed}")
-    print(f"TRACES: spans={trace_lines} cloud_exported={tracer.cloud_enabled} report_sha256={report_sha}")
+    print(f"TRACES: spans={trace_lines} cloud_exported={tracer.cloud_exported} report_sha256={report_sha}")
     assert passed_cases == total_cases, "Gate 0 failed!"
     assert verifier_negative_test_passed, "Verifier negative test failed!"
     assert hmac_gate_passed, "HMAC owner auth test failed!"

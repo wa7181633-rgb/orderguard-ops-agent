@@ -154,7 +154,7 @@ def create_app(
             "approvals": approvals,
             "audits": audits,
             "traces": traces,
-            "cloud_exported": tracer.cloud_enabled,
+            "cloud_exported": tracer.cloud_exported,
             "llm_provider": _detect_llm_provider(),
         }
 
@@ -165,6 +165,7 @@ def create_app(
             "status": "ok",
             "service": "orderguard-ops-agent",
             "cloud_trace_enabled": tracer.cloud_enabled,
+            "cloud_exported": tracer.cloud_exported,
             "project_name": tracer.project_name,
         }
 
@@ -179,6 +180,7 @@ def create_app(
             "status": "ready" if product_count > 0 else "degraded",
             "product_count": product_count,
             "cloud_trace_enabled": tracer.cloud_enabled,
+            "cloud_exported": tracer.cloud_exported,
             "last_trace_id": tracer.last_trace_id,
         }
 
@@ -217,7 +219,7 @@ def create_app(
             "unsupported_numeric_tokens": res.unsupported_numeric_tokens,
             "policy_violations": res.policy_violations,
             "receipts": safe_receipts,
-            "cloud_exported": tracer.cloud_enabled,
+            "cloud_exported": tracer.cloud_exported,
             "state": _read_db_snapshot(include_sensitive=False),
         }
 

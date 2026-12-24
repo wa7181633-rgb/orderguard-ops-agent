@@ -18,7 +18,11 @@ class TraceRecorder:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         self._write_lock = threading.Lock()
         self.otel_tracer = None
+        self._provider = None
+        # cloud_enabled: credentials are set and the exporter is configured.
+        # cloud_exported: Future AGI accepted the most recent span batch.
         self.cloud_enabled = False
+        self.cloud_exported = False
         self.last_trace_id: Optional[str] = None
         self._init_future_agi()
 
@@ -30,15 +34,41 @@ class TraceRecorder:
         try:
             from fi_instrumentation import register  # type: ignore
             from fi_instrumentation.fi_types import ProjectType  # type: ignore
+            from fi_instrumentation.otel import HTTPSpanExporter  # type: ignore
+            from opentelemetry.sdk.trace.export import SpanExportResult
 
+            recorder = self
+
+            class ReceiptSpanExporter(HTTPSpanExporter):
+                """Records whether the collector really accepted each batch."""
+
+                def export(self, spans):
+                    try:
+                        result = super().export(spans)
+                    except Exception:
+                        recorder.cloud_exported = False
+                        raise
+                    recorder.cloud_exported = result is SpanExportResult.SUCCESS
+                    return result
+
+            # OBSERVE projects are the ones listed on the dashboard's Tracing page.
             provider = register(
-                project_type=ProjectType.EXPERIMENT,
+                project_type=ProjectType.OBSERVE,
                 project_name=self.project_name,
+                span_exporter=ReceiptSpanExporter(),
             )
+            self._provider = provider
             self.otel_tracer = provider.get_tracer("orderguard.ops.agent")
             self.cloud_enabled = True
         except Exception:
             self.cloud_enabled = False
+
+    def flush(self, timeout_millis: int = 10000) -> bool:
+        """Send pending spans now; True only if the collector accepted them."""
+        if self._provider is None:
+            return False
+        self._provider.force_flush(timeout_millis)
+        return self.cloud_exported
 
     @contextmanager
     def span(self, name: str, trace_id: str, attributes: Optional[Dict[str, Any]] = None):
@@ -60,6 +90,8 @@ class TraceRecorder:
         finally:
             duration_ms = round((time.time() - start) * 1000, 2)
             if otel_span is not None and otel_ctx is not None:
+                # Lets a trace_id returned by /api/chat be found in the dashboard.
+                otel_span.set_attribute("orderguard.trace_id", trace_id)
                 for k, v in attrs.items():
                     otel_span.set_attribute(k, str(v))
                 otel_ctx.__exit__(*exc_info)
@@ -69,7 +101,7 @@ class TraceRecorder:
                 "span_name": name,
                 "status": status,
                 "duration_ms": duration_ms,
-                "cloud_exported": self.cloud_enabled,
+                "cloud_export_configured": self.cloud_enabled,
                 "attributes": attrs,
                 "ts": round(time.time(), 3),
             }
