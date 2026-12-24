@@ -1,15 +1,13 @@
 import hashlib
 import hmac
 import json
-import os
 import sqlite3
 import time
 import uuid
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 
-
-OWNER_SECRET = os.getenv("OWNER_APPROVAL_SECRET", "orderguard-dev-hmac-secret")
+from .owner_auth import resolve_owner_secret
 
 
 def hash_receipt(payload: Dict[str, Any]) -> str:
@@ -20,8 +18,9 @@ def hash_receipt(payload: Dict[str, Any]) -> str:
 class OrderGuardDB:
     """Deterministic SQLite backend with atomic BEGIN IMMEDIATE reservations and signed HITL approvals."""
 
-    def __init__(self, db_path: str = "orderguard.db"):
+    def __init__(self, db_path: str = "orderguard.db", owner_secret: Optional[str] = None):
         self.db_path = db_path
+        self.owner_secret = resolve_owner_secret(owner_secret)
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
@@ -54,7 +53,7 @@ class OrderGuardDB:
                     name TEXT NOT NULL,
                     color TEXT NOT NULL,
                     size TEXT NOT NULL,
-                    unit_price_pkr INTEGER NOT NULL,
+                    unit_price_pkr INTEGER NOT NULL CHECK(unit_price_pkr >= 0),
                     stock_qty INTEGER NOT NULL CHECK(stock_qty >= 0),
                     active INTEGER NOT NULL DEFAULT 1
                 );
@@ -63,7 +62,7 @@ class OrderGuardDB:
                     reservation_id TEXT PRIMARY KEY,
                     idempotency_key TEXT UNIQUE NOT NULL,
                     sku TEXT NOT NULL,
-                    qty INTEGER NOT NULL,
+                    qty INTEGER NOT NULL CHECK(qty > 0),
                     session_id TEXT NOT NULL,
                     expires_at REAL NOT NULL,
                     status TEXT NOT NULL DEFAULT 'ACTIVE',
@@ -74,7 +73,7 @@ class OrderGuardDB:
                     order_id TEXT PRIMARY KEY,
                     customer_name TEXT NOT NULL,
                     items_json TEXT NOT NULL,
-                    total_pkr INTEGER NOT NULL,
+                    total_pkr INTEGER NOT NULL CHECK(total_pkr >= 0),
                     payment_status TEXT NOT NULL,
                     refund_eligible INTEGER NOT NULL DEFAULT 0,
                     created_at REAL NOT NULL
@@ -104,6 +103,18 @@ class OrderGuardDB:
             )
         finally:
             conn.close()
+
+    def seed_demo_data_if_empty(self) -> bool:
+        """Non-destructive startup seed: populates demo catalog only if products table is empty."""
+        conn = self._connect()
+        try:
+            cnt = conn.execute("SELECT COUNT(*) AS c FROM products;").fetchone()["c"]
+        finally:
+            conn.close()
+        if cnt == 0:
+            self.seed_demo_data()
+            return True
+        return False
 
     def seed_demo_data(self) -> None:
         with self.atomic_write() as conn:
@@ -157,6 +168,32 @@ class OrderGuardDB:
                 orders,
             )
 
+    def _release_expired_reservations_in_tx(self, conn: sqlite3.Connection, now: Optional[float] = None) -> int:
+        """Atomically transition ACTIVE -> EXPIRED and restore stock exactly once."""
+        ts = now if now is not None else time.time()
+        expired_rows = conn.execute(
+            "SELECT reservation_id, sku, qty FROM reservations WHERE status = 'ACTIVE' AND expires_at <= ?;",
+            (ts,),
+        ).fetchall()
+        released = 0
+        for r in expired_rows:
+            cur = conn.execute(
+                "UPDATE reservations SET status = 'EXPIRED' WHERE reservation_id = ? AND status = 'ACTIVE';",
+                (r["reservation_id"],),
+            )
+            if cur.rowcount == 1:
+                conn.execute(
+                    "UPDATE products SET stock_qty = stock_qty + ? WHERE sku = ?;",
+                    (r["qty"], r["sku"]),
+                )
+                released += 1
+        return released
+
+    def cleanup_expired_reservations(self, now: Optional[float] = None) -> int:
+        """Public transactional sweep to release expired reservations."""
+        with self.atomic_write() as conn:
+            return self._release_expired_reservations_in_tx(conn, now=now)
+
     def log_audit(self, event_type: str, session_id: str, details: Dict[str, Any]) -> None:
         with self.atomic_write() as conn:
             conn.execute(
@@ -165,6 +202,7 @@ class OrderGuardDB:
             )
 
     def check_inventory(self, sku: Optional[str] = None, query_text: Optional[str] = None) -> Dict[str, Any]:
+        self.cleanup_expired_reservations()
         conn = self._connect()
         try:
             if sku:
@@ -193,6 +231,16 @@ class OrderGuardDB:
             conn.close()
 
     def calculate_order_quote(self, lines: List[Dict[str, Any]], requested_discount_pct: float = 0.0) -> Dict[str, Any]:
+        if not lines:
+            receipt = {"tool": "calculate_order_quote", "ok": False, "error": "EMPTY_LINES"}
+            receipt["receipt_hash"] = hash_receipt(receipt)
+            return receipt
+        if requested_discount_pct < 0.0 or requested_discount_pct > 100.0:
+            receipt = {"tool": "calculate_order_quote", "ok": False, "error": "INVALID_DISCOUNT_PCT"}
+            receipt["receipt_hash"] = hash_receipt(receipt)
+            return receipt
+
+        self.cleanup_expired_reservations()
         conn = self._connect()
         try:
             computed_lines = []
@@ -201,6 +249,10 @@ class OrderGuardDB:
             for line in lines:
                 sku = line["sku"]
                 qty = int(line["qty"])
+                if qty <= 0:
+                    receipt = {"tool": "calculate_order_quote", "ok": False, "error": "INVALID_QUANTITY", "sku": sku, "qty": qty}
+                    receipt["receipt_hash"] = hash_receipt(receipt)
+                    return receipt
                 row = conn.execute(
                     "SELECT sku, name, unit_price_pkr, stock_qty FROM products WHERE UPPER(sku) = UPPER(?) AND active = 1;",
                     (sku,),
@@ -266,13 +318,43 @@ class OrderGuardDB:
     def reserve_stock_atomic(
         self, sku: str, qty: int, session_id: str, idempotency_key: str, ttl_seconds: int = 900
     ) -> Dict[str, Any]:
+        if not isinstance(qty, int) or isinstance(qty, bool) or qty <= 0:
+            receipt = {"tool": "reserve_stock_atomic", "ok": False, "error": "INVALID_QUANTITY", "qty": qty}
+            receipt["receipt_hash"] = hash_receipt(receipt)
+            return receipt
+        if ttl_seconds <= 0:
+            receipt = {"tool": "reserve_stock_atomic", "ok": False, "error": "INVALID_TTL"}
+            receipt["receipt_hash"] = hash_receipt(receipt)
+            return receipt
+
+        now = time.time()
         with self.atomic_write() as conn:
+            self._release_expired_reservations_in_tx(conn, now=now)
+
             existing = conn.execute(
-                "SELECT reservation_id, sku, qty, status FROM reservations WHERE idempotency_key = ?;",
+                "SELECT reservation_id, sku, qty, status, expires_at FROM reservations WHERE idempotency_key = ?;",
                 (idempotency_key,),
             ).fetchone()
             if existing:
-                receipt = {"tool": "reserve_stock_atomic", "ok": True, "idempotent_replay": True, **dict(existing)}
+                if existing["status"] == "ACTIVE" and existing["expires_at"] > now:
+                    receipt = {
+                        "tool": "reserve_stock_atomic",
+                        "ok": True,
+                        "idempotent_replay": True,
+                        "reservation_id": existing["reservation_id"],
+                        "sku": existing["sku"],
+                        "qty": existing["qty"],
+                        "status": existing["status"],
+                    }
+                    receipt["receipt_hash"] = hash_receipt(receipt)
+                    return receipt
+                receipt = {
+                    "tool": "reserve_stock_atomic",
+                    "ok": False,
+                    "error": "RESERVATION_EXPIRED",
+                    "reservation_id": existing["reservation_id"],
+                    "status": existing["status"],
+                }
                 receipt["receipt_hash"] = hash_receipt(receipt)
                 return receipt
 
@@ -304,7 +386,7 @@ class OrderGuardDB:
             )
             conn.execute(
                 "INSERT INTO reservations (reservation_id, idempotency_key, sku, qty, session_id, expires_at, status) VALUES (?, ?, ?, ?, ?, ?, 'ACTIVE');",
-                (res_id, idempotency_key, row["sku"], qty, session_id, time.time() + ttl_seconds),
+                (res_id, idempotency_key, row["sku"], qty, session_id, now + ttl_seconds),
             )
             receipt = {
                 "tool": "reserve_stock_atomic",
@@ -362,10 +444,9 @@ class OrderGuardDB:
         receipt["receipt_hash"] = hash_receipt(receipt)
         return receipt
 
-    @staticmethod
-    def sign_owner_token(approval_id: str, nonce: str, owner_id: str = "owner_console") -> str:
+    def sign_owner_token(self, approval_id: str, nonce: str, owner_id: str = "owner_console") -> str:
         msg = f"{approval_id}:{nonce}:{owner_id}".encode("utf-8")
-        return hmac.new(OWNER_SECRET.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+        return hmac.new(self.owner_secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
 
     def approve_with_owner_token(self, approval_id: str, owner_id: str, signature: str) -> Dict[str, Any]:
         with self.atomic_write() as conn:
@@ -375,13 +456,39 @@ class OrderGuardDB:
             ).fetchone()
             if not row:
                 return {"ok": False, "error": "APPROVAL_NOT_FOUND"}
+            if row["status"] != "PENDING":
+                return {"ok": False, "error": f"INVALID_STATE_TRANSITION:{row['status']}"}
             if time.time() > row["expires_at"]:
+                conn.execute(
+                    "UPDATE approval_queue SET status = 'EXPIRED' WHERE approval_id = ? AND status = 'PENDING';",
+                    (approval_id,),
+                )
                 return {"ok": False, "error": "APPROVAL_EXPIRED"}
             expected = self.sign_owner_token(approval_id, row["nonce"], owner_id)
             if not hmac.compare_digest(expected, signature):
                 return {"ok": False, "error": "INVALID_OWNER_SIGNATURE"}
-            conn.execute(
-                "UPDATE approval_queue SET status = 'APPROVED', approved_by = ? WHERE approval_id = ?;",
+            cur = conn.execute(
+                "UPDATE approval_queue SET status = 'APPROVED', approved_by = ? WHERE approval_id = ? AND status = 'PENDING';",
                 (owner_id, approval_id),
             )
+            if cur.rowcount != 1:
+                return {"ok": False, "error": "INVALID_STATE_TRANSITION"}
             return {"ok": True, "approval_id": approval_id, "status": "APPROVED", "approved_by": owner_id}
+
+    def reject_approval(self, approval_id: str, owner_id: str) -> Dict[str, Any]:
+        with self.atomic_write() as conn:
+            row = conn.execute(
+                "SELECT approval_id, status FROM approval_queue WHERE approval_id = ?;",
+                (approval_id,),
+            ).fetchone()
+            if not row:
+                return {"ok": False, "error": "APPROVAL_NOT_FOUND"}
+            if row["status"] != "PENDING":
+                return {"ok": False, "error": f"INVALID_STATE_TRANSITION:{row['status']}"}
+            cur = conn.execute(
+                "UPDATE approval_queue SET status = 'REJECTED', approved_by = ? WHERE approval_id = ? AND status = 'PENDING';",
+                (owner_id, approval_id),
+            )
+            if cur.rowcount != 1:
+                return {"ok": False, "error": "INVALID_STATE_TRANSITION"}
+            return {"ok": True, "approval_id": approval_id, "status": "REJECTED", "approved_by": owner_id}
