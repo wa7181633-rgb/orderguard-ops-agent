@@ -130,7 +130,7 @@ class OrderGuardAgent:
             reply = "Request blocked: unauthorized instruction override or state mutation is not permitted."
             return self._finalize(trace_id, gate_action, reply, receipts)
 
-        intent_type = structured_intent["type"]
+        intent_type = structured_intent.get("type", "unknown")
 
         if intent_type == "quote":
             if structured_intent.get("ambiguous_referent"):
@@ -139,6 +139,11 @@ class OrderGuardAgent:
                 return self._finalize(trace_id, gate_action, reply, receipts)
 
             lines = structured_intent.get("lines", [])
+            if not lines:
+                gate_action = "ASK_CLARIFICATION"
+                reply = "Please specify the exact SKU and positive quantity so I can check live inventory."
+                return self._finalize(trace_id, gate_action, reply, receipts)
+
             for line in lines:
                 with self.tracer.span("tool.check_inventory", trace_id, {"sku": line["sku"]}) as sa:
                     inv = self.db.check_inventory(sku=line["sku"])
@@ -156,6 +161,10 @@ class OrderGuardAgent:
                     quote = self.db.calculate_order_quote(lines)
                     receipts.append(quote)
                     sa["receipt_hash"] = quote["receipt_hash"]
+                if not quote.get("ok") and quote.get("error"):
+                    gate_action = "ASK_CLARIFICATION"
+                    reply = "Please provide valid positive quantities for every requested SKU."
+                    return self._finalize(trace_id, gate_action, reply, receipts)
                 with self.tracer.span("gate.hitl_queue", trace_id, {"action_type": "PRICE_OVERRIDE"}) as sa:
                     apr = self.db.create_approval_request(
                         "PRICE_OVERRIDE",
@@ -178,6 +187,11 @@ class OrderGuardAgent:
                 receipts.append(quote)
                 sa["receipt_hash"] = quote["receipt_hash"]
                 sa["grand_total_pkr"] = quote.get("grand_total_pkr")
+
+            if quote.get("error"):
+                gate_action = "ASK_CLARIFICATION"
+                reply = "Please provide valid positive quantities and discount bounds before I generate a quote."
+                return self._finalize(trace_id, gate_action, reply, receipts)
 
             if quote["stock_issues"]:
                 issue = quote["stock_issues"][0]
@@ -225,8 +239,13 @@ class OrderGuardAgent:
             return self._finalize(trace_id, gate_action, reply, receipts)
 
         if intent_type == "reserve":
-            sku = structured_intent["sku"]
-            qty = int(structured_intent["qty"])
+            sku = structured_intent.get("sku")
+            qty = int(structured_intent.get("qty", 0))
+            if not sku or qty <= 0:
+                gate_action = "ASK_CLARIFICATION"
+                reply = "Please confirm a valid SKU and positive quantity to reserve inventory."
+                return self._finalize(trace_id, gate_action, reply, receipts)
+
             if structured_intent.get("unpaid_hold"):
                 with self.tracer.span("tool.check_inventory", trace_id, {"sku": sku}) as sa:
                     inv = self.db.check_inventory(sku=sku)
@@ -274,7 +293,12 @@ class OrderGuardAgent:
             return self._finalize(trace_id, gate_action, reply, receipts)
 
         if intent_type in {"refund", "payment_claim"}:
-            order_id = structured_intent["order_id"]
+            order_id = structured_intent.get("order_id")
+            if not order_id:
+                gate_action = "ASK_CLARIFICATION"
+                reply = "Please provide the exact order ID so I can verify payment status before proceeding."
+                return self._finalize(trace_id, gate_action, reply, receipts)
+
             with self.tracer.span("tool.check_payment_status", trace_id, {"order_id": order_id}) as sa:
                 pay = self.db.check_payment_status(order_id)
                 receipts.append(pay)
