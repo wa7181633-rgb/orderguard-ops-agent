@@ -43,7 +43,7 @@ def verify_live_cloud_trace() -> dict:
         )
 
     return {
-        "cloud_exported": tracer.cloud_enabled,
+        "cloud_exported": tracer.flush(),
         "project_name": tracer.project_name,
         "turns": outputs,
     }

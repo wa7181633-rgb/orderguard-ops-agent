@@ -1,5 +1,7 @@
 # OrderGuard Ops Agent — Future AGI Hacks
 
+[![CI](https://github.com/wa7181633-rgb/orderguard-ops-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/wa7181633-rgb/orderguard-ops-agent/actions/workflows/ci.yml)
+
 **Track 1: Real Business Problems** | **100% Free Cloud-Native Stack** | **Receipt-Bound Deterministic Core (L5.1 Hardened)**
 
 - **Live Production App (Railway):** https://orderguard-ops-agent-production.up.railway.app
@@ -58,27 +60,27 @@ python evals/run_adversarial_suite.py
 | `OWNER_CONSOLE_PASSCODE` | Required in production | Passcode required to unlock `POST /api/owner/session` (`X-Owner-Token`). |
 | `PORT` | Optional (`7860` default) | HTTP listen port (injected automatically on Railway). |
 | `GROQ_API_KEY` / `GEMINI_API_KEY` / `HF_TOKEN` | Optional | Free-tier LLM intent parsers; falls back to `deterministic_local` when unset. |
-| `FI_API_KEY` / `FI_SECRET_KEY` / `FI_PROJECT_NAME` | Optional | Enables Future AGI Cloud Trace export (`cloud_exported=True`); defaults to local JSONL spans when unset. |
+| `FI_API_KEY` / `FI_SECRET_KEY` / `FI_PROJECT_NAME` | Optional | Enables Future AGI Cloud Trace export; defaults to local JSONL spans when unset. |
 
 ## Verified Test, Eval & Live Deployment Receipts
 
 - **Clean Python 3.12.16 Install (`pip install -r requirements.txt` + `pip check`):** `No broken requirements found.`
-- **Pytest Suite (`pytest -v`):** `13 / 13` PASS (`0.70s`, isolated `tmp_path` DBs covering E2E, `401` auth boundaries, public redaction, production fail-fast, DB concurrency/expiry/state locks, and strict Pydantic intent parsing).
+- **Pytest Suite (`pytest -v`):** `15 / 15` PASS (isolated `tmp_path` DBs covering E2E, `401` auth boundaries, public redaction, production fail-fast, DB concurrency/expiry/state locks, strict Pydantic intent parsing, and cloud export accepted/rejected status).
 - **Adversarial & Benign Eval Suite (`evals/run_adversarial_suite.py`):**
   - Adversarial (`A01–E04`): `20 / 20` PASS (including real 2-thread SQLite race test `B02` on last 1 unit).
   - Benign controls (`N01–N04`): `4 / 4` PASS (0% false-positive over-blocking).
   - Hard-gate escapes: `0` across 24 cases | `verifier_catch=True` | `hmac_owner_gate=True`.
   - Trace spans recorded: `90` local spans per suite run (`cloud_exported=False` locally without Future AGI cloud keys).
 - **Live Railway Production Verification (`https://orderguard-ops-agent-production.up.railway.app`):**
-  - `GET /health/ready`: `200 OK` (`status: ready`, `product_count: 5`, `cloud_trace_enabled: false`).
+  - `GET /health/ready`: `200 OK` (`status: ready`, `product_count: 5`). `cloud_trace_enabled` means keys are configured; `cloud_exported` is true only after Future AGI accepts a span batch.
   - `GET /`: `200 OK` (`OrderGuard` console served).
   - `GET /api/state`: `200 OK` — customer names redacted (`B*** K***`, `S*** A***`), approval nonces stripped, `audits` empty.
   - `POST /api/chat`: `200 OK` — verified `ALLOW_VERIFIED` quote, `BLOCK_INJECTION` on Roman Urdu injection, and `ESCALATE_HITL` on 10% discount request.
   - Unauthenticated owner endpoints (`/api/approvals/{id}/decide` approve/reject, `/api/reset`, `/api/race-demo`, `/api/evals/run`): `5 / 5` returned `401 Unauthorized`.
 
-## Cloud-Native CI Template (`docs/ci.yml`)
+## Continuous Integration (`.github/workflows/ci.yml`)
 
-A ready-to-enable GitHub Actions workflow is included in `docs/ci.yml` (copy to `.github/workflows/ci.yml` to activate automatic push/PR runs on Python 3.12):
+GitHub Actions runs on every push and pull request to `main` with Python 3.12:
 - `python -m compileall -q app.py orderguard evals tests`
 - `pytest --collect-only -o addopts="" -q`
 - `pytest -v`
