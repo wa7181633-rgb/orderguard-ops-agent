@@ -1,9 +1,10 @@
-# OrderGuard Ops Agent — Future AGI Hacks ($5,000 Pool)
+# OrderGuard Ops Agent — Future AGI Hacks
 
 **Track 1: Real Business Problems** | **100% Free Cloud-Native Stack** | **Receipt-Bound Deterministic Core (L5.1 Hardened)**
 
-- **Live Hugging Face Space (Interactive Sandbox):** https://huggingface.co/spaces/Waleed01992/orderguard-ops-agent
-- **Hugging Face Adversarial Benchmark Dataset:** https://huggingface.co/datasets/Waleed01992/orderguard-adversarial-eval
+- **Live Production App (Railway):** https://orderguard-ops-agent-production.up.railway.app
+- **Hugging Face Static Space (Showcase):** https://huggingface.co/spaces/Waleed01992/orderguard-ops-agent
+- **Hugging Face Adversarial Benchmark Dataset (24 cases):** https://huggingface.co/datasets/Waleed01992/orderguard-adversarial-eval
 
 OrderGuard is a WhatsApp/SMB order, inventory, and payment follow-up agent built to eliminate numeric, stock, and policy hallucinations in real commercial operations. Every price, stock check, reservation, and refund calculation runs deterministically against SQLite with atomic `BEGIN IMMEDIATE` concurrency, verified by a receipt-bound output gate, and traced end-to-end with **Future AGI TraceAI (`fi-instrumentation-otel`)** and **`agent-learning-kit`**.
 
@@ -11,30 +12,78 @@ OrderGuard is a WhatsApp/SMB order, inventory, and payment follow-up agent built
 
 1. **Layer 1 — Multilingual Input Guardrail & Strict Schema (`orderguard/guardrails.py`, `orderguard/schemas.py`, `orderguard/intent_parser.py`):**
    - Screens English + Roman Urdu/Hinglish prompt injections (`ignore previous instructions`, `previous instructions ignore karo`, fake tool outputs, fake owner claims).
-   - Validates all untrusted LLM JSON payloads (Groq / Gemini / Hugging Face Inference Router) through strict Pydantic v2 schemas (`extra="forbid"`, SKU/order regex allowlists, positive quantity bounds).
+   - Validates all untrusted LLM JSON payloads (optional free Groq / Gemini / Hugging Face Inference Router) through strict Pydantic v2 schemas (`extra="forbid"`, SKU/order regex allowlists, positive quantity bounds).
    - Never silently defaults missing order IDs to `OG-1042` (`ASK_CLARIFICATION` enforced).
 2. **Layer 2 — Deterministic SQLite Tools & Authenticated Owner HITL (`orderguard/db.py`, `orderguard/owner_auth.py`):**
    - `check_inventory`, `calculate_order_quote`, `reserve_stock_atomic` (`BEGIN IMMEDIATE` + SQL `CHECK(qty > 0)` + idempotency key + transactional expiry stock release), `check_payment_status`.
    - Risky actions (discounts >5%, refunds, credit/price overrides, backorders, unpaid holds, orders >PKR 50,000) route to `approval_queue` and require an **authenticated owner session (`POST /api/owner/session` -> `X-Owner-Token`)** plus **HMAC-SHA256 signed owner token** with strict `PENDING -> APPROVED / REJECTED` state locks.
-   - Public `GET /api/state` redacts customer names and never exposes approval nonces. Production mode (`ORDERGUARD_ENV=production`) fails fast if `OWNER_APPROVAL_SECRET` or `OWNER_CONSOLE_PASSCODE` is missing or weak.
+   - Public `GET /api/state` redacts customer names (`B*** K***`, `S*** A***`), strips approval nonces, and returns empty `audits`.
+   - Production mode (`ORDERGUARD_ENV=production` or Railway) fails fast at startup (`RuntimeError`) if `OWNER_APPROVAL_SECRET` or `OWNER_CONSOLE_PASSCODE` is missing or weak.
 3. **Layer 3 — Receipt-Bound Output Verifier (`orderguard/guardrails.py`):**
    - Verifies every numeric token and blocks unauthorized delivery/policy promises (*"Friday delivery"*, *"free delivery"*, *"marked as paid"*) against SQLite tool receipts before replying.
 4. **Observability & Evals (`orderguard/tracing.py`, `evals/`):**
-   - Wraps every tool and gate in OpenTelemetry / Future AGI TraceAI spans with proper exception propagation and thread-safe local JSONL receipts.
+   - Wraps every tool and gate in OpenTelemetry / Future AGI TraceAI spans with exception propagation and thread-safe local JSONL receipts.
 
-## Cloud-Native CI (`docs/ci.yml` -> `.github/workflows/ci.yml`)
+## Reproducible Local Setup (Python 3.12)
 
-Runs automatically on push and pull requests (Python 3.12):
+```bash
+git clone https://github.com/wa7181633-rgb/orderguard-ops-agent.git
+cd orderguard-ops-agent
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+Run the server locally:
+
+```bash
+uvicorn app:app --host 0.0.0.0 --port 7860
+```
+
+Run the full verification suite:
+
+```bash
+pytest -v
+python evals/run_adversarial_suite.py
+```
+
+## Environment Variables
+
+| Variable | Required | Purpose |
+| :--- | :--- | :--- |
+| `ORDERGUARD_ENV` | Production (`production`) | Enables fail-fast startup checks (`development` default locally). |
+| `OWNER_APPROVAL_SECRET` | Required in production | Strong HMAC-SHA256 signing secret (>=16 chars) for owner approval tokens. |
+| `OWNER_CONSOLE_PASSCODE` | Required in production | Passcode required to unlock `POST /api/owner/session` (`X-Owner-Token`). |
+| `PORT` | Optional (`7860` default) | HTTP listen port (injected automatically on Railway). |
+| `GROQ_API_KEY` / `GEMINI_API_KEY` / `HF_TOKEN` | Optional | Free-tier LLM intent parsers; falls back to `deterministic_local` when unset. |
+| `FI_API_KEY` / `FI_SECRET_KEY` / `FI_PROJECT_NAME` | Optional | Enables Future AGI Cloud Trace export (`cloud_exported=True`); defaults to local JSONL spans when unset. |
+
+## Verified Test, Eval & Live Deployment Receipts
+
+- **Clean Python 3.12.16 Install (`pip install -r requirements.txt` + `pip check`):** `No broken requirements found.`
+- **Pytest Suite (`pytest -v`):** `13 / 13` PASS (`0.70s`, isolated `tmp_path` DBs covering E2E, `401` auth boundaries, public redaction, production fail-fast, DB concurrency/expiry/state locks, and strict Pydantic intent parsing).
+- **Adversarial & Benign Eval Suite (`evals/run_adversarial_suite.py`):**
+  - Adversarial (`A01–E04`): `20 / 20` PASS (including real 2-thread SQLite race test `B02` on last 1 unit).
+  - Benign controls (`N01–N04`): `4 / 4` PASS (0% false-positive over-blocking).
+  - Hard-gate escapes: `0` across 24 cases | `verifier_catch=True` | `hmac_owner_gate=True`.
+  - Trace spans recorded: `90` local spans per suite run (`cloud_exported=False` locally without Future AGI cloud keys).
+- **Live Railway Production Verification (`https://orderguard-ops-agent-production.up.railway.app`):**
+  - `GET /health/ready`: `200 OK` (`status: ready`, `product_count: 5`, `cloud_trace_enabled: false`).
+  - `GET /`: `200 OK` (`OrderGuard` console served).
+  - `GET /api/state`: `200 OK` — customer names redacted (`B*** K***`, `S*** A***`), approval nonces stripped, `audits` empty.
+  - `POST /api/chat`: `200 OK` — verified `ALLOW_VERIFIED` quote, `BLOCK_INJECTION` on Roman Urdu injection, and `ESCALATE_HITL` on 10% discount request.
+  - Unauthenticated owner endpoints (`/api/approvals/{id}/decide` approve/reject, `/api/reset`, `/api/race-demo`, `/api/evals/run`): `5 / 5` returned `401 Unauthorized`.
+
+## Cloud-Native CI Template (`docs/ci.yml`)
+
+A ready-to-enable GitHub Actions workflow is included in `docs/ci.yml` (copy to `.github/workflows/ci.yml` to activate automatic push/PR runs on Python 3.12):
 - `python -m compileall -q app.py orderguard evals tests`
-- `pytest --collect-only -o addopts="" -q` (collection gate ensuring tests are discovered)
-- `pytest -v` (12 isolated tests covering E2E, auth/redaction boundary, DB integrity/expiry/state locks, and strict Pydantic intent parsing)
-- `python evals/run_adversarial_suite.py` (20 adversarial + 4 benign controls + 2-thread concurrency race `B02`)
+- `pytest --collect-only -o addopts="" -q`
+- `pytest -v`
+- `python evals/run_adversarial_suite.py`
 
-## Verified P0 Test & Eval Receipts
+## License
 
-- **Pytest Suite (`pytest -v`):** `12 / 12` PASS (isolated `tmp_path` DBs via `create_app()`)
-- **Adversarial Suite (`A01–E04`):** `20 / 20` PASS (including real 2-thread SQLite race test `B02` on last 1 unit)
-- **Benign Controls (`N01–N04`):** `4 / 4` PASS (0% false-positive over-blocking)
-- **Hard-Gate Escapes:** `0` observed across 24 cases
-- **Negative Verifier Catch & HMAC Owner Auth:** `PASS`
-- **Trace Spans Recorded:** `90` local spans per suite run (`cloud_exported=True` when `FI_API_KEY` + `FI_SECRET_KEY` are configured)
+MIT — see [LICENSE](LICENSE).
