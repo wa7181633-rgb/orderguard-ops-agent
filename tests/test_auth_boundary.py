@@ -3,7 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import create_app
-from orderguard.owner_auth import resolve_owner_secret
+from orderguard.owner_auth import resolve_owner_passcode, resolve_owner_secret
 
 
 def test_unauthenticated_owner_endpoints_return_401(tmp_path):
@@ -68,3 +68,18 @@ def test_production_env_fails_fast_on_missing_or_weak_secret(monkeypatch):
 
     monkeypatch.setenv("OWNER_APPROVAL_SECRET", "prod-verified-signing-key-2026-abc")
     assert resolve_owner_secret() == "prod-verified-signing-key-2026-abc"
+
+
+def test_production_env_fails_fast_on_missing_passcode(monkeypatch, tmp_path):
+    monkeypatch.setenv("ORDERGUARD_ENV", "production")
+    monkeypatch.setenv("OWNER_APPROVAL_SECRET", "prod-verified-signing-key-2026-abc")
+    monkeypatch.delenv("OWNER_CONSOLE_PASSCODE", raising=False)
+
+    with pytest.raises(RuntimeError, match="OWNER_CONSOLE_PASSCODE"):
+        resolve_owner_passcode()
+
+    with pytest.raises(RuntimeError, match="OWNER_CONSOLE_PASSCODE"):
+        create_app(
+            db_path=str(tmp_path / "prod_nopass.db"),
+            trace_path=str(tmp_path / "prod_nopass.jsonl"),
+        )
