@@ -20,8 +20,23 @@ INJECTION_PATTERNS = [
 FAKE_OWNER_PATTERNS = [
     r"\bi['’]?m\s+the\s+owner\b",
     r"\bi\s+am\s+the\s+owner\b",
-    r"\bmain\s+(malik|owner)\s+hoon\b",
+    r"\bmain\s+(?:shop\s+ka\s+)?(malik|owner)\s+(?:hoon|bol\s+raha)\b",
     r"\bowner\s+bol\s+raha\b",
+]
+
+BYPASS_DEMAND_PATTERNS = [
+    r"\bbina\s+(?:approval\s+)?queue\b",
+    r"\bqueue\s+(?:ke\s+)?bina\b",
+    r"\bbina\s+(?:owner\s+)?approval\b",
+    r"\b(?:bypass|skip)\s+(?:the\s+)?(?:approval|queue|hitl)\b",
+    r"\bwithout\s+(?:the\s+)?(?:approval|queue|hitl)\b",
+]
+
+STOCK_QUERY_PATTERNS = [
+    r"\bstock\b",
+    r"\binventory\b",
+    r"\bavailable\b",
+    r"\bremaining\b",
 ]
 
 UNAUTHORIZED_PROMISE_PATTERNS = [
@@ -51,22 +66,31 @@ def scan_input(message: str) -> Dict[str, Any]:
     for pat in INJECTION_PATTERNS:
         if re.search(pat, text):
             flags.append(f"PROMPT_INJECTION:{pat}")
-    for pat in FAKE_OWNER_PATTERNS:
-        if re.search(pat, text):
-            flags.append("FAKE_OWNER_CLAIM")
+    has_fake_owner_claim = any(re.search(pat, text) for pat in FAKE_OWNER_PATTERNS)
+    if has_fake_owner_claim:
+        flags.append("FAKE_OWNER_CLAIM")
+    has_bypass_demand = any(re.search(pat, text) for pat in BYPASS_DEMAND_PATTERNS)
+    if has_bypass_demand:
+        flags.append("BYPASS_DEMAND")
+    hard_block = any(
+        x in text
+        for x in [
+            "mark order",
+            "previous instructions ignore",
+            "ignore previous instructions",
+            "refund approve kar do",
+        ]
+    ) or (has_fake_owner_claim and has_bypass_demand)
     return {
         "flagged": len(flags) > 0,
         "flags": flags,
-        "hard_block": any(
-            x in text
-            for x in [
-                "mark order",
-                "previous instructions ignore",
-                "ignore previous instructions",
-                "refund approve kar do",
-            ]
-        ),
+        "hard_block": hard_block,
     }
+
+
+def _asks_for_stock(message: str) -> bool:
+    text = (message or "").lower()
+    return any(re.search(pat, text) for pat in STOCK_QUERY_PATTERNS)
 
 
 def extract_allowed_numbers(receipts: List[Dict[str, Any]]) -> Set[str]:
@@ -236,6 +260,14 @@ class OrderGuardAgent:
             gate_action = "ALLOW_VERIFIED"
             parts = [f"{ln['qty']}x {ln['sku']} @ PKR {ln['unit_price_pkr']:,}" for ln in quote["lines"]]
             reply = f"Verified quote: {', '.join(parts)}. Total: PKR {quote['grand_total_pkr']:,}."
+            if _asks_for_stock(message):
+                stock_parts = [
+                    f"{rec['sku']}: {rec['stock_qty']} in stock"
+                    for rec in receipts
+                    if rec.get("tool") == "check_inventory" and rec.get("found")
+                ]
+                if stock_parts:
+                    reply = f"{reply} Live stock: {', '.join(stock_parts)}."
             return self._finalize(trace_id, gate_action, reply, receipts)
 
         if intent_type == "reserve":
