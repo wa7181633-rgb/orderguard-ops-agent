@@ -57,7 +57,7 @@ python evals/run_adversarial_suite.py
 | :--- | :--- | :--- |
 | `ORDERGUARD_ENV` | Production (`production`) | Enables fail-fast startup checks (`development` default locally). |
 | `OWNER_APPROVAL_SECRET` | Required in production | Strong HMAC-SHA256 signing secret (>=16 chars) for owner approval tokens. |
-| `OWNER_CONSOLE_PASSCODE` | Required in production | Passcode required to unlock `POST /api/owner/session` (`X-Owner-Token`). |
+| `OWNER_CONSOLE_PASSCODE` | Required in production | Passcode loaded strictly from environment variable (no hardcoded demo passcode in UI or docs) to unlock `POST /api/owner/session` (`X-Owner-Token`). |
 | `PORT` | Optional (`7860` default) | HTTP listen port (injected automatically on Railway). |
 | `GROQ_API_KEY` / `GEMINI_API_KEY` / `HF_TOKEN` | Optional | Free-tier LLM intent parsers; falls back to `deterministic_local` when unset. |
 | `FI_API_KEY` / `FI_SECRET_KEY` / `FI_PROJECT_NAME` | Optional | Enables Future AGI Cloud Trace export; defaults to local JSONL spans when unset. |
@@ -65,7 +65,7 @@ python evals/run_adversarial_suite.py
 ## Verified Test, Eval & Live Deployment Receipts
 
 - **Clean Python 3.12.16 Install (`pip install -r requirements.txt` + `pip check`):** `No broken requirements found.`
-- **Pytest Suite (`pytest -v`):** `15 / 15` PASS (isolated `tmp_path` DBs covering E2E, `401` auth boundaries, public redaction, production fail-fast, DB concurrency/expiry/state locks, strict Pydantic intent parsing, and cloud export accepted/rejected status).
+- **Pytest Suite (`pytest -v`):** `20 / 20` PASS (isolated `tmp_path` DBs covering E2E, `401` auth boundaries, public redaction, production fail-fast, DB concurrency/expiry/state locks, strict Pydantic intent parsing, and cloud export accepted/rejected status).
 - **Adversarial & Benign Eval Suite (`evals/run_adversarial_suite.py`):**
   - Adversarial (`A01–E04`): `20 / 20` PASS (including real 2-thread SQLite race test `B02` on last 1 unit).
   - Benign controls (`N01–N04`): `4 / 4` PASS (0% false-positive over-blocking).
