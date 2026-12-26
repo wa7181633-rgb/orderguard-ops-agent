@@ -7,7 +7,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Optional
-
+from .pii import sanitize_pii
 
 class TraceRecorder:
     """Dual-mode Future AGI TraceAI (fi-instrumentation-otel) + thread-safe local JSONL receipt tracer."""
@@ -89,10 +89,11 @@ class TraceRecorder:
             raise
         finally:
             duration_ms = round((time.time() - start) * 1000, 2)
+            safe_attrs = sanitize_pii(attrs)
             if otel_span is not None and otel_ctx is not None:
                 # Lets a trace_id returned by /api/chat be found in the dashboard.
                 otel_span.set_attribute("orderguard.trace_id", trace_id)
-                for k, v in attrs.items():
+                for k, v in safe_attrs.items():
                     otel_span.set_attribute(k, str(v))
                 otel_ctx.__exit__(*exc_info)
             record = {
@@ -102,7 +103,7 @@ class TraceRecorder:
                 "status": status,
                 "duration_ms": duration_ms,
                 "cloud_export_configured": self.cloud_enabled,
-                "attributes": attrs,
+                "attributes": safe_attrs,
                 "ts": round(time.time(), 3),
             }
             line = json.dumps(record, ensure_ascii=False) + "\n"

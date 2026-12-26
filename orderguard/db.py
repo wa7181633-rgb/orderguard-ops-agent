@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 
 from .owner_auth import resolve_owner_secret
-
+from .pii import mask_name
 
 def hash_receipt(payload: Dict[str, Any]) -> str:
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
@@ -411,6 +411,7 @@ class OrderGuardDB:
                 receipt["receipt_hash"] = hash_receipt(receipt)
                 return receipt
             data = dict(row)
+            data["customer_name"] = mask_name(data.get("customer_name", ""))
             data["items"] = json.loads(data.pop("items_json"))
             receipt = {"tool": "check_payment_status", "found": True, **data}
             receipt["receipt_hash"] = hash_receipt(receipt)
