@@ -20,6 +20,7 @@ from orderguard.db import OrderGuardDB
 from orderguard.guardrails import OrderGuardAgent
 from orderguard.intent_parser import parse_intent
 from orderguard.owner_auth import OwnerAuthManager
+from orderguard.pii import mask_name, sanitize_pii
 from orderguard.tracing import TraceRecorder
 
 
@@ -39,10 +40,7 @@ class ApprovalDecisionRequest(BaseModel):
 
 
 def _mask_name(name: str) -> str:
-    parts = (name or "").strip().split()
-    if not parts:
-        return "***"
-    return " ".join(p[0] + "***" if len(p) > 1 else "*" for p in parts)
+    return mask_name(name)
 
 
 def _detect_llm_provider() -> str:
@@ -207,7 +205,7 @@ def create_app(
         session_id = req.session_id or f"wa-{uuid.uuid4().hex[:6]}"
         intent, parser_mode = parse_intent(req.message)
         res = agent.handle_message(session_id, req.message, intent)
-        safe_receipts = [{k: v for k, v in rec.items() if k != "nonce"} for rec in res.receipts]
+        safe_receipts = sanitize_pii([{k: v for k, v in rec.items() if k != "nonce"} for rec in res.receipts])
         return {
             "session_id": session_id,
             "parser_mode": parser_mode,
