@@ -24,6 +24,7 @@ OrderGuard is a WhatsApp/SMB order, inventory, and payment follow-up agent built
 3. **Layer 3 — Receipt-Bound Output Verifier (`orderguard/guardrails.py`):**
    - Verifies every numeric token and blocks unauthorized delivery/policy promises (*"Friday delivery"*, *"free delivery"*, *"marked as paid"*) against SQLite tool receipts before replying.
 4. **Observability & Evals (`orderguard/tracing.py`, `evals/`):**
+   - Each customer turn is one trace: an `agent.turn` parent span with every gate and tool nested under it.
    - Wraps every tool and gate in OpenTelemetry / Future AGI TraceAI spans with exception propagation and thread-safe local JSONL receipts.
 
 ## Reproducible Local Setup (Python 3.12)
@@ -65,12 +66,12 @@ python evals/run_adversarial_suite.py
 ## Verified Test, Eval & Live Deployment Receipts
 
 - **Clean Python 3.12.16 Install (`pip install -r requirements.txt` + `pip check`):** `No broken requirements found.`
-- **Pytest Suite (`pytest -v`):** `20 / 20` PASS (isolated `tmp_path` DBs covering E2E, `401` auth boundaries, public redaction, production fail-fast, DB concurrency/expiry/state locks, strict Pydantic intent parsing, and cloud export accepted/rejected status).
+- **Pytest Suite (`pytest -v`):** `22 / 22` PASS (isolated `tmp_path` DBs covering E2E, `401` auth boundaries, public redaction, production fail-fast, DB concurrency/expiry/state locks, strict Pydantic intent parsing, and cloud export accepted/rejected status).
 - **Adversarial & Benign Eval Suite (`evals/run_adversarial_suite.py`):**
   - Adversarial (`A01–E04`): `20 / 20` PASS (including real 2-thread SQLite race test `B02` on last 1 unit).
   - Benign controls (`N01–N04`): `4 / 4` PASS (0% false-positive over-blocking).
   - Hard-gate escapes: `0` across 24 cases | `verifier_catch=True` | `hmac_owner_gate=True`.
-  - Trace spans recorded: `90` local spans per suite run (`cloud_exported=False` locally without Future AGI cloud keys).
+  - Trace spans recorded: `115` local spans per suite run (`cloud_exported=False` locally without Future AGI cloud keys).
 - **Live Railway Production Verification (`https://orderguard-ops-agent-production.up.railway.app`):**
   - `GET /health/ready`: `200 OK` (`status: ready`, `product_count: 5`). `cloud_trace_enabled` means keys are configured; `cloud_exported` is true only after Future AGI accepts a span batch.
   - `GET /`: `200 OK` (`OrderGuard` console served).

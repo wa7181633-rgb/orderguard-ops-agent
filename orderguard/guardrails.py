@@ -3,7 +3,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Set, Tuple
 
-from .db import OrderGuardDB
+from .db import OrderGuardDB, hash_receipt
 from .tracing import TraceRecorder
 
 
@@ -139,6 +139,22 @@ class OrderGuardAgent:
         structured_intent: Dict[str, Any],
     ) -> AgentTurnResult:
         trace_id = f"tr-{uuid.uuid4().hex[:12]}"
+        # Parent span: every gate and tool span below nests under it, so one turn is one trace.
+        with self.tracer.span(
+            "agent.turn", trace_id, {"session_id": session_id, "fi.span.kind": "AGENT"}
+        ) as turn_attrs:
+            result = self._run_turn(trace_id, session_id, message, structured_intent)
+            turn_attrs["gate_action"] = result.gate_action
+            turn_attrs["verifier_passed"] = result.verifier_passed
+        return result
+
+    def _run_turn(
+        self,
+        trace_id: str,
+        session_id: str,
+        message: str,
+        structured_intent: Dict[str, Any],
+    ) -> AgentTurnResult:
         receipts: List[Dict[str, Any]] = []
         gate_action = "ALLOW_VERIFIED"
         reply = ""
@@ -355,6 +371,7 @@ class OrderGuardAgent:
                 "refund_skus": refund_skus,
                 "exact_refund_pkr": exact_refund,
             }
+            refund_receipt["receipt_hash"] = hash_receipt(refund_receipt)
             receipts.append(refund_receipt)
             with self.tracer.span("gate.hitl_queue", trace_id, {"action_type": "REFUND"}) as sa:
                 apr = self.db.create_approval_request(
