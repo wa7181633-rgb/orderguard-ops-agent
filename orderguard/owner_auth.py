@@ -50,7 +50,7 @@ def resolve_owner_passcode(explicit_passcode: Optional[str] = None) -> str:
         return raw
     if is_production_env():
         raise RuntimeError("OWNER_CONSOLE_PASSCODE must be set in production.")
-    return "orderguard-demo-owner"
+    return secrets.token_urlsafe(24)
 
 
 class OwnerAuthManager:
