@@ -182,15 +182,23 @@ def parse_intent_deterministic(message: str) -> Dict[str, Any]:
 
     lines: List[Dict[str, Any]] = []
     pair_matches = re.findall(
-        r"(\d+)\s*(?:x|×|units?\s+of|pieces?\s+of)?\s*(OG-[A-Z]+-[A-Z0-9]+)", text, flags=re.IGNORECASE
+        r"(?<![A-Za-z0-9-])(-?\d+)\s*(?:x|×|units?\s+of|pieces?\s+of)?\s*(OG-[A-Z]+-[A-Z0-9]+)",
+        text,
+        flags=re.IGNORECASE,
     )
     if pair_matches:
         for q_str, s_code in pair_matches:
             q_val = int(q_str)
-            if q_val > 0:
-                lines.append({"sku": s_code.upper(), "qty": q_val})
+            if q_val <= 0:
+                return {"type": "quote", "lines": []}
+            lines.append({"sku": s_code.upper(), "qty": q_val})
     elif skus:
-        qty = _extract_qty(low, default=1)
+        explicit_qty = _extract_qty(low, default=None)
+        if explicit_qty is not None and explicit_qty <= 0:
+            return {"type": "quote", "lines": []}
+        if explicit_qty is None and discount_pct > 5.0:
+            return {"type": "quote", "lines": []}
+        qty = explicit_qty if explicit_qty is not None else 1
         for s_code in skus:
             lines.append({"sku": s_code, "qty": qty})
 
@@ -212,16 +220,19 @@ def parse_intent_deterministic(message: str) -> Dict[str, Any]:
     }
 
 
-def _extract_qty(low: str, default: int = 1) -> int:
+def _extract_qty(low: str, default: Optional[int] = 1) -> Optional[int]:
     cleaned = re.sub(r"\d+(?:\.\d+)?\s*%", "", low)
     cleaned = re.sub(r"(?:pkr|rs\.?)\s*[\d,]+", "", cleaned)
     cleaned = re.sub(r"\bog-[a-z0-9\-]+\b", "", cleaned)
+    neg_or_zero = re.search(r"(?<![a-z0-9-])(-\d+|0)(?:\s*(?:x|×|units?|pieces?|pcs?))?(?![a-z0-9])", cleaned)
+    if neg_or_zero:
+        return int(neg_or_zero.group(1))
     num_match = re.search(r"\b(\d{1,3})\b", cleaned)
     if num_match:
-        val = int(num_match.group(1))
-        return val if val > 0 else default
+        return int(num_match.group(1))
+    cleaned_words = re.sub(r"\b(?:kar|de|bata|bhej|rakh|laga)\s+do\b", "", cleaned)
     for word, val in URDU_NUMBERS.items():
-        if re.search(rf"\b{word}\b", cleaned):
+        if re.search(rf"\b{word}\b", cleaned_words):
             return val
     return default
 
